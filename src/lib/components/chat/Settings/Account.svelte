@@ -1,21 +1,33 @@
 <script lang="ts">
+	import { canUseApiKeys } from '$lib/utils/settings-access';
 	import { toast } from 'svelte-sonner';
 	import { onMount, getContext } from 'svelte';
 
 	import { user, config } from '$lib/stores';
-	import { updateUserProfile, createAPIKey, getAPIKey, getSessionUser } from '$lib/apis/auths';
+	import {
+		updateUserProfile,
+		createAPIKey,
+		deleteAPIKey,
+		getAPIKey,
+		getSessionUser
+	} from '$lib/apis/auths';
 	import { getUserVariables, updateUserVariables } from '$lib/apis/users';
-	import { WEBUI_BASE_URL } from '$lib/constants';
 
 	import UpdatePassword from './Account/UpdatePassword.svelte';
-	import { getGravatarUrl } from '$lib/apis/utils';
-	import { generateInitialsImage, canvasPixelTest } from '$lib/utils';
+	import Mfa from './Account/Mfa.svelte';
+	import { generateInitialsImage } from '$lib/utils';
 	import { copyToClipboard } from '$lib/utils';
+	import Dropdown from '$lib/components/common/Dropdown.svelte';
+	import DropdownMenu from '$lib/components/common/DropdownMenu.svelte';
+	import EllipsisHorizontal from '$lib/components/icons/EllipsisHorizontal.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
+	import Refresh from '$lib/components/icons/Refresh.svelte';
+	import XMark from '$lib/components/icons/XMark.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import SensitiveInput from '$lib/components/common/SensitiveInput.svelte';
 	import Textarea from '$lib/components/common/Textarea.svelte';
 	import Modal from '$lib/components/common/Modal.svelte';
+	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import UserProfileImage from './Account/UserProfileImage.svelte';
 	import UserSettingField from './UserSettingField.svelte';
 	import UserSettingRow from './UserSettingRow.svelte';
@@ -24,7 +36,7 @@
 
 	const i18n = getContext('i18n');
 
-	export let saveHandler: Function;
+	export let saveHandler: () => void | Promise<void>;
 
 	let profileImageUrl = '';
 	let name = '';
@@ -40,6 +52,8 @@
 
 	let APIKey = '';
 	let APIKeyCopied = false;
+	let showAPIKeyMenu = false;
+	let showDeleteAPIKeyConfirm = false;
 	let variableRows: { key: string; value: string }[] = [];
 	let variableModalOpen = false;
 	let variableFormIndex: number | null = null;
@@ -47,13 +61,13 @@
 	let variableFormValue = '';
 
 	const textareaClass =
-		'w-full resize-y rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors placeholder:text-gray-300 focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:placeholder:text-gray-700 dark:focus:border-blue-500';
+		'w-full resize-y rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors placeholder:text-base-300 focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:placeholder:text-base-700 dark:focus:border-blue-500';
 	const inputClass =
-		'h-7 w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 text-xs text-gray-700 outline-hidden transition-colors placeholder:text-gray-300 focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:placeholder:text-gray-700 dark:focus:border-blue-500';
+		'h-7 w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 text-xs text-base-700 outline-hidden transition-colors placeholder:text-base-300 focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:placeholder:text-base-700 dark:focus:border-blue-500';
 	const variableValueClass =
-		'w-full resize-none rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors placeholder:text-gray-300 focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:placeholder:text-gray-700 dark:focus:border-blue-500';
+		'w-full resize-none rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors placeholder:text-base-300 focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:placeholder:text-base-700 dark:focus:border-blue-500';
 	const actionButtonClass =
-		'text-xs text-gray-500 transition-colors hover:text-gray-900 dark:text-gray-500 dark:hover:text-white';
+		'text-xs text-base-500 transition-colors hover:text-base-900 dark:text-base-500 dark:hover:text-base-0';
 	const variableRowClass = 'flex w-full items-center gap-1.5';
 	const variableKeyRegex = /^[a-z][a-z0-9_]*$/;
 
@@ -174,6 +188,18 @@
 		}
 	};
 
+	const deleteAPIKeyHandler = async () => {
+		const res = await deleteAPIKey(localStorage.token).catch((error) => {
+			toast.error(`${error}`);
+			return false;
+		});
+
+		if (res) {
+			APIKey = '';
+			toast.success($i18n.t('API Key deleted.'));
+		}
+	};
+
 	onMount(async () => {
 		const user = await getSessionUser(localStorage.token).catch((error) => {
 			toast.error(`${error}`);
@@ -185,8 +211,8 @@
 			profileImageUrl = user?.profile_image_url ?? '';
 			bio = user?.bio ?? '';
 
-			_gender = user?.gender ?? '';
-			gender = _gender;
+			gender = user?.gender ?? '';
+			_gender = ['', 'male', 'female'].includes(gender) ? gender : 'custom';
 
 			dateOfBirth = user?.date_of_birth ?? '';
 		}
@@ -211,11 +237,23 @@
 	});
 </script>
 
-<div id="tab-account" class="flex h-full flex-col text-sm">
-	<div class="flex-1 min-h-0 w-full overflow-y-auto scrollbar-hover pr-1.5">
-		<h2 class="mb-4 text-sm font-medium text-gray-900 dark:text-white">{$i18n.t('Account')}</h2>
+<form
+	id="tab-account"
+	class="flex h-full flex-col text-sm"
+	on:submit|preventDefault={async () => {
+		const res = await submitHandler();
 
-		<UserSettingSection title={$i18n.t('Profile')} first>
+		if (res) {
+			saveHandler();
+		}
+	}}
+>
+	<div class="flex-1 min-h-0 w-full overflow-y-auto scrollbar-hover pr-1.5">
+		<h2 class="mb-4 text-sm font-medium text-base-900 dark:text-base-0">
+			{$i18n.t('settings.personal.account.title')}
+		</h2>
+
+		<UserSettingSection title={$i18n.t('settings.personal.account.sections.profile.title')} first>
 			<UserProfileImage
 				bind:profileImageUrl
 				user={$user}
@@ -224,41 +262,41 @@
 			/>
 
 			<UserSettingField
-				label={$i18n.t('Name')}
-				description={$i18n.t('Set the display name shown across your account.')}
+				label={$i18n.t('settings.personal.account.name.label')}
+				description={$i18n.t('settings.personal.account.name.description')}
 			>
 				<input
 					class={inputClass}
 					type="text"
 					bind:value={name}
-					aria-label={$i18n.t('Name')}
+					aria-label={$i18n.t('settings.personal.account.name.label')}
 					required
 					placeholder={$i18n.t('Enter your name')}
 				/>
 			</UserSettingField>
 
 			<UserSettingField
-				label={$i18n.t('Bio')}
-				description={$i18n.t('Add optional profile context visible where profiles are shown.')}
+				label={$i18n.t('settings.personal.account.bio.label')}
+				description={$i18n.t('settings.personal.account.bio.description')}
 			>
 				<Textarea
 					className={textareaClass}
 					minSize={60}
 					bind:value={bio}
-					ariaLabel={$i18n.t('Bio')}
+					ariaLabel={$i18n.t('settings.personal.account.bio.label')}
 					placeholder={$i18n.t('Share your background and interests')}
 				/>
 			</UserSettingField>
 
 			<UserSettingField
-				label={$i18n.t('Gender')}
-				description={$i18n.t('Choose the gender value stored on your profile.')}
+				label={$i18n.t('settings.personal.account.gender.label')}
+				description={$i18n.t('settings.personal.account.gender.description')}
 			>
 				<SettingsSelect
 					bind:value={_gender}
 					className="w-full"
-					ariaLabel={$i18n.t('Gender')}
-					on:change={(e) => {
+					ariaLabel={$i18n.t('settings.personal.account.gender.label')}
+					on:change={() => {
 						console.log(_gender);
 
 						if (_gender === 'custom') {
@@ -288,26 +326,26 @@
 			</UserSettingField>
 
 			<UserSettingField
-				label={$i18n.t('Birth Date')}
-				description={$i18n.t('Set the birth date saved with your profile.')}
+				label={$i18n.t('settings.personal.account.birthDate.label')}
+				description={$i18n.t('settings.personal.account.birthDate.description')}
 			>
 				<input
 					class="{inputClass} dark:scheme-dark"
 					type="date"
-					aria-label={$i18n.t('Birth Date')}
+					max={new Date().toISOString().slice(0, 10)}
+					aria-label={$i18n.t('settings.personal.account.birthDate.label')}
 					bind:value={dateOfBirth}
-					required
 				/>
 			</UserSettingField>
 		</UserSettingSection>
 
 		<section class="mt-4 w-full">
 			<div
-				class="mb-0.5 flex items-center justify-between gap-2 text-xs text-gray-600 dark:text-gray-400"
+				class="mb-0.5 flex items-center justify-between gap-2 text-xs text-base-600 dark:text-base-400"
 			>
 				<div class="flex min-w-0 items-center gap-1.5">
 					{$i18n.t('User Variables')}
-					<span class="text-gray-400 dark:text-gray-600">{variableRows.length}</span>
+					<span class="text-base-400 dark:text-base-600">{variableRows.length}</span>
 				</div>
 				<button class={actionButtonClass} type="button" on:click={() => openVariableModal()}>
 					{$i18n.t('Add')}
@@ -316,10 +354,10 @@
 			<div class="flex flex-col gap-1 py-1">
 				{#each variableRows as row, idx}
 					<div class={variableRowClass}>
-						<div class="min-w-0 truncate font-mono text-xs text-gray-700 dark:text-gray-300">
+						<div class="min-w-0 truncate font-mono text-xs text-base-700 dark:text-base-300">
 							{row.key || $i18n.t('key_name')}
 						</div>
-						<div class="min-w-0 flex-1 truncate text-xs text-gray-500 dark:text-gray-500">
+						<div class="min-w-0 flex-1 truncate text-xs text-base-500 dark:text-base-500">
 							{row.value || $i18n.t('Empty')}
 						</div>
 						<button class={actionButtonClass} type="button" on:click={() => openVariableModal(idx)}>
@@ -329,13 +367,13 @@
 				{/each}
 
 				{#if variableRows.length === 0}
-					<div class="text-xs text-gray-400 dark:text-gray-600">
+					<div class="text-xs text-base-400 dark:text-base-600">
 						{$i18n.t('No user variables configured.')}
 					</div>
 				{/if}
 			</div>
 
-			<div class="text-[0.6875rem] text-gray-400 dark:text-gray-600">
+			<div class="text-[0.6875rem] text-base-400 dark:text-base-600">
 				{$i18n.t('Use these in model system prompts as {{example}}.', {
 					example: '{{user.variables.key_name}}'
 				})}
@@ -343,16 +381,22 @@
 		</section>
 
 		{#if $config?.features.enable_login_form && $config?.features.enable_password_change_form}
-			<UserSettingSection title={$i18n.t('Password')}>
+			<UserSettingSection title={$i18n.t('settings.personal.account.sections.password.title')}>
 				<UpdatePassword />
 			</UserSettingSection>
 		{/if}
 
-		{#if ($config?.features?.enable_api_keys ?? true) && ($user?.role === 'admin' || ($user?.permissions?.features?.api_keys ?? false))}
-			<UserSettingSection title={$i18n.t('API keys')}>
-				<UserSettingRow description={$i18n.t('Show or hide sensitive account secrets.')}>
-					<span slot="label">{$i18n.t('Secrets')}</span>
+		<Mfa />
+
+		{#if canUseApiKeys({ user: $user, config: $config })}
+			<UserSettingSection title={$i18n.t('settings.personal.account.sections.apiKeys.title')}>
+				<UserSettingRow
+					let:labelId
+					description={$i18n.t('settings.personal.account.secrets.description')}
+				>
+					<span slot="label">{$i18n.t('settings.personal.account.secrets.label')}</span>
 					<button
+						id={`${labelId}-control`}
 						class={actionButtonClass}
 						type="button"
 						on:click={() => {
@@ -365,14 +409,20 @@
 					<div class="flex flex-col gap-2.5">
 						{#if $user?.role === 'admin'}
 							<UserSettingField
-								label={$i18n.t('JWT Token')}
-								description={$i18n.t('Copy the current session token for authenticated requests.')}
+								label={$i18n.t('settings.personal.account.jwtToken.label')}
+								description={$i18n.t('settings.personal.account.jwtToken.description')}
 							>
 								<div class="flex">
-									<SensitiveInput variant="settings" value={localStorage.token} readOnly={true} />
+									<SensitiveInput
+										variant="settings"
+										placeholder={$i18n.t('settings.personal.account.jwtToken.label')}
+										value={localStorage.token}
+										readOnly={true}
+									/>
 
 									<button
-										class="ml-1.5 rounded-sm px-1.5 py-1 text-gray-500 transition hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-850 dark:hover:text-gray-300"
+										type="button"
+										class="ml-1.5 rounded-sm px-1.5 py-1 text-base-500 transition hover:text-base-700 dark:hover:text-base-300"
 										aria-label={$i18n.t('Copy Token')}
 										on:click={() => {
 											copyToClipboard(localStorage.token);
@@ -419,17 +469,23 @@
 							</UserSettingField>
 						{/if}
 
-						{#if ($config?.features?.enable_api_keys ?? true) && ($user?.role === 'admin' || ($user?.permissions?.features?.api_keys ?? false))}
+						{#if canUseApiKeys({ user: $user, config: $config })}
 							<UserSettingField
-								label={$i18n.t('API Key')}
-								description={$i18n.t('Create, copy, or rotate your API key.')}
+								label={$i18n.t('settings.personal.account.apiKey.label')}
+								description={$i18n.t('settings.personal.account.apiKey.description')}
 							>
 								<div class="flex">
 									{#if APIKey}
-										<SensitiveInput variant="settings" value={APIKey} readOnly={true} />
+										<SensitiveInput
+											variant="settings"
+											placeholder={$i18n.t('settings.personal.account.apiKey.label')}
+											value={APIKey}
+											readOnly={true}
+										/>
 
 										<button
-											class="ml-1.5 rounded-sm px-1.5 py-1 text-gray-500 transition hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-850 dark:hover:text-gray-300"
+											type="button"
+											class="ml-1.5 rounded-sm px-1.5 py-1 text-base-500 transition hover:text-base-700 dark:hover:text-base-300"
 											aria-label={$i18n.t('Copy API Key')}
 											on:click={() => {
 												copyToClipboard(APIKey);
@@ -473,40 +529,56 @@
 											{/if}
 										</button>
 
-										<Tooltip content={$i18n.t('Create new key')}>
-											<button
-												class="rounded-sm px-1.5 py-1 text-gray-500 transition hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-850 dark:hover:text-gray-300"
-												aria-label={$i18n.t('Create new key')}
-												on:click={() => {
-													createAPIKeyHandler();
-												}}
-											>
-												<svg
-													xmlns="http://www.w3.org/2000/svg"
-													fill="none"
-													viewBox="0 0 24 24"
-													stroke-width="2"
-													stroke="currentColor"
-													class="size-4"
+										<Dropdown bind:show={showAPIKeyMenu} align="end" sideOffset={4}>
+											<Tooltip content={$i18n.t('More')}>
+												<button
+													type="button"
+													class="rounded-sm px-1.5 py-1 text-base-500 transition hover:text-base-700 dark:hover:text-base-300"
+													aria-label={$i18n.t('More')}
 												>
-													<path
-														stroke-linecap="round"
-														stroke-linejoin="round"
-														d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99"
-													/>
-												</svg>
-											</button>
-										</Tooltip>
+													<EllipsisHorizontal strokeWidth="2" className="size-4" />
+												</button>
+											</Tooltip>
+
+											<div slot="content">
+												<DropdownMenu className="min-w-[10.625rem]">
+													<button
+														type="button"
+														on:click={() => {
+															showAPIKeyMenu = false;
+															createAPIKeyHandler();
+														}}
+													>
+														<Refresh strokeWidth="2" className="size-3.5 scale-90" />
+														<div class="flex items-center">{$i18n.t('Create new key')}</div>
+													</button>
+
+													<hr class="border-base-50 dark:border-base-850/30" />
+
+													<button
+														type="button"
+														on:click={() => {
+															showAPIKeyMenu = false;
+															showDeleteAPIKeyConfirm = true;
+														}}
+													>
+														<XMark strokeWidth="2" className="size-3.5" />
+														<div class="flex items-center">{$i18n.t('Delete')}</div>
+													</button>
+												</DropdownMenu>
+											</div>
+										</Dropdown>
 									{:else}
 										<button
-											class={actionButtonClass}
+											class="inline-flex items-center gap-1.5 {actionButtonClass}"
+											type="button"
 											on:click={() => {
 												createAPIKeyHandler();
 											}}
 										>
-											<Plus strokeWidth="2" className=" size-3.5" />
+											<Plus strokeWidth="2" className="size-3.5" />
 
-											{$i18n.t('Create new secret key')}</button
+											{$i18n.t('settings.personal.account.createNewSecretKey.label')}</button
 										>
 									{/if}
 								</div>
@@ -520,27 +592,38 @@
 
 	<div class="shrink-0 flex w-full justify-end pt-3 text-sm font-normal">
 		<button
-			class="px-3.5 py-1.5 text-sm font-normal bg-black hover:bg-gray-900 text-white dark:bg-white dark:text-black dark:hover:bg-gray-100 transition rounded-full"
-			on:click={async () => {
-				const res = await submitHandler();
-
-				if (res) {
-					saveHandler();
-				}
-			}}
+			class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-base-900 px-2.5 text-xs font-normal text-base-0 transition hover:bg-base-1000 disabled:opacity-60 dark:bg-base-100 dark:text-base-900 dark:hover:bg-base-0"
+			type="submit"
 		>
 			{$i18n.t('Save')}
 		</button>
 	</div>
-</div>
+</form>
 
-<Modal size="sm" bind:show={variableModalOpen}>
+<ConfirmDialog
+	bind:show={showDeleteAPIKeyConfirm}
+	title={$i18n.t('Delete API Key?')}
+	confirmLabel={$i18n.t('Delete')}
+	on:confirm={deleteAPIKeyHandler}
+>
+	<div class="text-sm text-base-500">
+		{$i18n.t('This will revoke the current API key.')}
+	</div>
+</ConfirmDialog>
+
+<Modal
+	ariaLabel={variableFormIndex === null
+		? $i18n.t('Add User Variable')
+		: $i18n.t('Edit User Variable')}
+	size="sm"
+	bind:show={variableModalOpen}
+>
 	<form class="p-4" on:submit|preventDefault={saveVariableForm}>
-		<h2 class="mb-3 text-sm font-medium text-gray-900 dark:text-white">
+		<h2 class="mb-3 text-sm font-medium text-base-900 dark:text-base-0">
 			{variableFormIndex === null ? $i18n.t('Add User Variable') : $i18n.t('Edit User Variable')}
 		</h2>
 
-		<div class="mb-1 text-[0.625rem] text-gray-400 dark:text-gray-600">
+		<div class="mb-1 text-[0.625rem] text-base-400 dark:text-base-600">
 			{$i18n.t('Key')}
 		</div>
 		<input
@@ -553,7 +636,7 @@
 			spellcheck="false"
 		/>
 
-		<div class="mb-1 mt-3 text-[0.625rem] text-gray-400 dark:text-gray-600">
+		<div class="mb-1 mt-3 text-[0.625rem] text-base-400 dark:text-base-600">
 			{$i18n.t('Value')}
 		</div>
 		<Textarea
@@ -569,7 +652,7 @@
 			<div>
 				{#if variableFormIndex !== null}
 					<button
-						class="text-xs text-gray-500 transition-colors hover:text-gray-900 dark:text-gray-500 dark:hover:text-white"
+						class="text-xs text-base-500 transition-colors hover:text-base-900 dark:text-base-500 dark:hover:text-base-0"
 						type="button"
 						on:click={deleteVariableForm}
 					>
@@ -580,7 +663,7 @@
 
 			<div class="flex items-center gap-3">
 				<button
-					class="text-xs text-gray-500 transition-colors hover:text-gray-900 dark:text-gray-500 dark:hover:text-white"
+					class="text-xs text-base-500 transition-colors hover:text-base-900 dark:text-base-500 dark:hover:text-base-0"
 					type="button"
 					on:click={() => {
 						variableModalOpen = false;
@@ -589,7 +672,7 @@
 					{$i18n.t('Cancel')}
 				</button>
 				<button
-					class="rounded-full bg-black px-3.5 py-1.5 text-sm font-normal text-white transition hover:bg-gray-900 dark:bg-white dark:text-black dark:hover:bg-gray-100"
+					class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-base-900 px-2.5 text-xs font-normal text-base-0 transition hover:bg-base-1000 disabled:opacity-60 dark:bg-base-100 dark:text-base-900 dark:hover:bg-base-0"
 					type="submit"
 				>
 					{$i18n.t('Done')}

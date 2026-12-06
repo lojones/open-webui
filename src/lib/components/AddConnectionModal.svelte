@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
 	import { getContext, onMount } from 'svelte';
-	const i18n = getContext('i18n');
+	const i18n = getContext<any>('i18n');
 
 	import { verifyOpenAIConnection } from '$lib/apis/openai';
 	import { verifyOllamaConnection } from '$lib/apis/ollama';
@@ -18,6 +18,7 @@
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import Textarea from './common/Textarea.svelte';
+	import { normalizeTags } from '$lib/utils/tags';
 
 	export let onSubmit: Function = () => {};
 	export let onDelete: Function = () => {};
@@ -26,23 +27,16 @@
 	export let edit = false;
 
 	export let ollama = false;
-	export let direct = false;
 
-	export let connection = null;
+	export let connection: any = null;
 
 	let url = '';
 	let key = '';
 	let auth_type = 'bearer';
+	let forwardCookies = false;
 
 	let connectionType = 'external';
 	let provider = '';
-	$: azure =
-		provider === 'azure' ||
-		((url.includes('azure.') || url.includes('cognitive.microsoft.com')) &&
-			!direct &&
-			provider === '' &&
-			!/\/openai\/v1(\/|$)/.test(url));
-
 	let prefixId = '';
 	let enable = true;
 	let apiVersion = '';
@@ -55,15 +49,16 @@
 
 	let modelId = '';
 	let modelIds = [];
+	let availableModelIds: string[] = [];
 
 	let loading = false;
 	let showDeleteConfirmDialog = false;
 	let showAdvanced = false;
 
 	const inputClass =
-		'bg-transparent outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700';
+		'bg-transparent outline-hidden placeholder:text-base-300 dark:placeholder:text-base-700';
 	const selectClass =
-		'bg-transparent pr-5 outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700';
+		'bg-transparent pr-5 outline-hidden placeholder:text-base-300 dark:placeholder:text-base-700';
 
 	const parsePassthroughParams = (value: string) =>
 		value
@@ -72,22 +67,6 @@
 			.filter(Boolean);
 
 	const verifyOllamaHandler = async () => {
-		// remove trailing slash from url
-		url = url.replace(/\/$/, '');
-
-		const res = await verifyOllamaConnection(localStorage.token, {
-			url,
-			key
-		}).catch((error) => {
-			toast.error(`${error}`);
-		});
-
-		if (res) {
-			toast.success($i18n.t('Server connection verified'));
-		}
-	};
-
-	const verifyOpenAIHandler = async () => {
 		// remove trailing slash from url
 		url = url.replace(/\/$/, '');
 
@@ -107,24 +86,67 @@
 			}
 		}
 
-		const res = await verifyOpenAIConnection(
-			localStorage.token,
-			{
-				url,
-				key,
-				config: {
-					auth_type,
-					...(provider ? { provider } : {}),
-					...(azure ? { azure: true } : {}),
-					api_version: apiVersion,
-					passthrough_params: parsePassthroughParams(passthroughParams),
-					...(_headers ? { headers: _headers } : {})
-				}
-			},
-			direct
-		).catch((error) => {
+		const res = await verifyOllamaConnection(localStorage.token, {
+			url,
+			key,
+			config: {
+				auth_type,
+				...(_headers ? { headers: _headers } : {})
+			}
+		}).catch((error) => {
 			toast.error(`${error}`);
 		});
+
+		if (res) {
+			toast.success($i18n.t('Server connection verified'));
+		}
+	};
+
+	const verifyOpenAIHandler = async () => {
+		availableModelIds = [];
+		// remove trailing slash from url
+		url = url.replace(/\/$/, '');
+
+		let _headers = null;
+
+		if (headers) {
+			try {
+				_headers = JSON.parse(headers);
+				if (typeof _headers !== 'object' || Array.isArray(_headers)) {
+					_headers = null;
+					throw new Error('Headers must be a valid JSON object');
+				}
+				headers = JSON.stringify(_headers, null, 2);
+			} catch (error) {
+				toast.error($i18n.t('Headers must be a valid JSON object'));
+				return;
+			}
+		}
+
+		const res = await verifyOpenAIConnection(localStorage.token, {
+			url,
+			key,
+			config: {
+				auth_type,
+				...(!ollama ? { forward_cookies: forwardCookies } : {}),
+				...(provider ? { provider } : {}),
+				...(azure ? { azure: true } : {}),
+				api_version: apiVersion,
+				passthrough_params: parsePassthroughParams(passthroughParams),
+				...(_headers ? { headers: _headers } : {})
+			}
+		}).catch((error) => {
+			toast.error(`${error}`);
+		});
+
+		const models = Array.isArray(res) ? res : res?.data;
+		if (show && !azure && Array.isArray(models)) {
+			availableModelIds = [
+				...new Set<string>(
+					models.map((model) => model?.id).filter((id) => typeof id === 'string' && id.trim())
+				)
+			];
+		}
 
 		if (res) {
 			toast.success($i18n.t('Server connection verified'));
@@ -140,10 +162,19 @@
 	};
 
 	const addModelHandler = () => {
-		if (modelId) {
-			modelIds = [...modelIds, modelId];
-			modelId = '';
+		const newModelId = modelId.trim();
+
+		if (!newModelId) {
+			return;
 		}
+
+		if (modelIds.includes(newModelId)) {
+			toast.error($i18n.t('Model ID is already added'));
+			return;
+		}
+
+		modelIds = [...modelIds, newModelId];
+		modelId = '';
 	};
 
 	const submitHandler = async () => {
@@ -164,7 +195,7 @@
 				return;
 			}
 
-			if (!key && !['azure_ad', 'microsoft_entra_id'].includes(auth_type)) {
+			if (!key && auth_type === 'bearer') {
 				loading = false;
 
 				toast.error($i18n.t('Key is required'));
@@ -187,6 +218,7 @@
 				}
 				headers = JSON.stringify(_headers, null, 2);
 			} catch (error) {
+				loading = false;
 				toast.error($i18n.t('Headers must be a valid JSON object'));
 				return;
 			}
@@ -205,6 +237,7 @@
 				model_ids: modelIds,
 				connection_type: connectionType,
 				auth_type,
+				...(!ollama ? { forward_cookies: forwardCookies } : {}),
 				headers: headers ? JSON.parse(headers) : undefined,
 				passthrough_params: parsePassthroughParams(passthroughParams),
 				...(provider ? { provider } : {}),
@@ -222,14 +255,23 @@
 		url = '';
 		key = '';
 		auth_type = 'bearer';
+		forwardCookies = false;
 		prefixId = '';
 		passthroughParams = '';
 		showAdvanced = false;
 		tags = [];
 		modelIds = [];
+		headers = '';
+		enable = true;
+		connectionType = 'external';
+		provider = '';
+		apiVersion = '';
+		apiType = '';
 	};
 
 	const init = () => {
+		availableModelIds = [];
+		forwardCookies = connection?.config?.forward_cookies ?? false;
 		if (connection) {
 			url = connection.url;
 			key = connection.key;
@@ -240,12 +282,12 @@
 				: '';
 
 			enable = connection.config?.enable ?? true;
-			tags = connection.config?.tags ?? [];
+			tags = normalizeTags(connection.config?.tags);
 			prefixId = connection.config?.prefix_id ?? '';
 			passthroughParams = Array.isArray(connection.config?.passthrough_params)
 				? connection.config.passthrough_params.join(', ')
 				: (connection.config?.passthrough_params ?? '');
-			modelIds = connection.config?.model_ids ?? [];
+			modelIds = [...new Set(connection.config?.model_ids ?? [])];
 
 			if (ollama) {
 				connectionType = connection.config?.connection_type ?? 'local';
@@ -262,15 +304,31 @@
 		init();
 	}
 
+	const handleUrlInput = () => {
+		if (!ollama && url.includes('api.openai.com')) {
+			apiType = 'responses';
+		}
+	};
+
+	$: azure =
+		provider === 'azure' ||
+		((url.includes('azure.') || url.includes('cognitive.microsoft.com')) &&
+			provider === '' &&
+			!/\/openai\/v1(\/|$)/.test(url));
+
 	onMount(() => {
 		init();
 	});
 </script>
 
-<Modal size="sm" bind:show>
+<Modal
+	ariaLabel={edit ? $i18n.t('Edit Connection') : $i18n.t('Add Connection')}
+	size="sm"
+	bind:show
+>
 	<div>
-		<div class=" flex justify-between dark:text-gray-100 px-5 pt-4 pb-1.5">
-			<h1 class="text-lg font-medium self-center font-primary">
+		<div class=" flex justify-between dark:text-base-100 px-4 pt-3 pb-1.5">
+			<h1 class="text-sm font-medium self-center">
 				{#if edit}
 					{$i18n.t('Edit Connection')}
 				{:else}
@@ -284,11 +342,11 @@
 					show = false;
 				}}
 			>
-				<XMark className={'size-5'} />
+				<XMark className={'size-4'} />
 			</button>
 		</div>
 
-		<div class="flex flex-col md:flex-row w-full px-4 pb-4 md:space-x-4 dark:text-gray-200">
+		<div class="flex flex-col md:flex-row w-full px-4 pb-4 md:space-x-4 dark:text-base-200">
 			<div class=" flex flex-col w-full sm:flex-row sm:justify-center sm:space-x-6">
 				<form
 					class="flex flex-col w-full"
@@ -297,36 +355,34 @@
 						submitHandler();
 					}}
 				>
-					<div class="px-1">
-						{#if !direct}
-							<div class="flex gap-2">
-								<div class="flex w-full justify-between items-center">
-									<div class=" text-xs text-gray-500">{$i18n.t('Connection Type')}</div>
+					<div>
+						<div class="flex gap-2">
+							<div class="flex w-full justify-between items-center">
+								<div class=" text-xs text-base-500">{$i18n.t('Connection Type')}</div>
 
-									<div class="">
-										<button
-											on:click={() => {
-												connectionType = connectionType === 'local' ? 'external' : 'local';
-											}}
-											type="button"
-											class=" text-xs text-gray-700 dark:text-gray-300"
-										>
-											{#if connectionType === 'local'}
-												{$i18n.t('Local')}
-											{:else}
-												{$i18n.t('External')}
-											{/if}
-										</button>
-									</div>
+								<div class="">
+									<button
+										on:click={() => {
+											connectionType = connectionType === 'local' ? 'external' : 'local';
+										}}
+										type="button"
+										class=" text-xs text-base-700 dark:text-base-300"
+									>
+										{#if connectionType === 'local'}
+											{$i18n.t('Local')}
+										{:else}
+											{$i18n.t('External')}
+										{/if}
+									</button>
 								</div>
 							</div>
-						{/if}
+						</div>
 
 						<div class="flex gap-2 mt-1.5">
 							<div class="flex flex-col w-full">
 								<label
 									for="url-input"
-									class={`mb-0.5 text-xs text-gray-500
+									class={`mb-0.5 text-xs text-base-500
 								`}>{$i18n.t('URL')}</label
 								>
 
@@ -336,6 +392,7 @@
 										class={`w-full text-sm ${inputClass}`}
 										type="text"
 										bind:value={url}
+										on:input={handleUrlInput}
 										placeholder={$i18n.t('API Base URL')}
 										autocomplete="off"
 										list={ollama ? undefined : 'suggestions'}
@@ -358,7 +415,7 @@
 
 							<Tooltip content={$i18n.t('Verify Connection')} className="self-end -mb-1">
 								<button
-									class="self-center p-1 bg-transparent hover:bg-gray-100 dark:hover:bg-gray-850 rounded-lg transition"
+									class="self-center p-1 bg-transparent hover:bg-base-100 dark:hover:bg-base-850 rounded-lg transition"
 									on:click={() => {
 										verifyHandler();
 									}}
@@ -393,7 +450,7 @@
 
 						<div class="flex gap-2 mt-2">
 							<div class="flex flex-col w-full">
-								<label for="select-bearer-or-session" class={`text-xs text-gray-500`}
+								<label for="select-bearer-or-session" class={`text-xs text-base-500`}
 									>{$i18n.t('Auth')}</label
 								>
 
@@ -409,10 +466,9 @@
 
 											{#if !ollama}
 												<option value="session">{$i18n.t('Session')}</option>
-												{#if !direct}
-													<option value="system_oauth">{$i18n.t('OAuth')}</option>
-													<option value="microsoft_entra_id">{$i18n.t('Entra ID')}</option>
-												{/if}
+												<option value="system_oauth">{$i18n.t('OAuth')}</option>
+												<option value="microsoft_entra_id">{$i18n.t('Entra ID')}</option>
+												<option value="aws_sigv4">{$i18n.t('AWS SigV4')}</option>
 											{/if}
 										</select>
 									</div>
@@ -425,20 +481,24 @@
 												required={false}
 											/>
 										{:else if auth_type === 'none'}
-											<div class={`text-xs self-center translate-y-[1px] text-gray-500`}>
+											<div class={`text-xs self-center translate-y-[1px] text-base-500`}>
 												{$i18n.t('No authentication')}
 											</div>
 										{:else if auth_type === 'session'}
-											<div class={`text-xs self-center translate-y-[1px] text-gray-500`}>
+											<div class={`text-xs self-center translate-y-[1px] text-base-500`}>
 												{$i18n.t('Forwards system user session credentials to authenticate')}
 											</div>
 										{:else if auth_type === 'system_oauth'}
-											<div class={`text-xs self-center translate-y-[1px] text-gray-500`}>
+											<div class={`text-xs self-center translate-y-[1px] text-base-500`}>
 												{$i18n.t('Forwards system user OAuth access token to authenticate')}
 											</div>
 										{:else if ['azure_ad', 'microsoft_entra_id'].includes(auth_type)}
-											<div class={`text-xs self-center translate-y-[1px] text-gray-500`}>
+											<div class={`text-xs self-center translate-y-[1px] text-base-500`}>
 												{$i18n.t('Uses DefaultAzureCredential to authenticate')}
+											</div>
+										{:else if auth_type === 'aws_sigv4'}
+											<div class={`text-xs self-center translate-y-[1px] text-base-500`}>
+												{$i18n.t('Uses the default AWS credential chain to authenticate')}
 											</div>
 										{/if}
 									</div>
@@ -446,11 +506,11 @@
 							</div>
 						</div>
 
-						{#if !ollama && !direct}
+						{#if !ollama}
 							<div class="flex flex-row justify-between items-center w-full mt-1">
 								<label
 									for="api-type-toggle"
-									class={`mb-0.5 text-xs text-gray-500
+									class={`mb-0.5 text-xs text-base-500
 							`}>{$i18n.t('API Type')}</label
 								>
 
@@ -461,7 +521,7 @@
 										}}
 										type="button"
 										id="api-type-toggle"
-										class=" text-xs text-gray-700 dark:text-gray-300"
+										class=" text-xs text-base-700 dark:text-base-300"
 									>
 										{#if apiType === 'responses'}
 											{$i18n.t('Responses')}
@@ -476,7 +536,7 @@
 						<div class="flex items-center justify-between">
 							<button
 								type="button"
-								class="flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 transition mt-2"
+								class="flex items-center gap-1 text-xs text-base-500 dark:text-base-400 hover:text-base-700 dark:hover:text-base-200 transition mt-2"
 								on:click={() => (showAdvanced = !showAdvanced)}
 							>
 								<svg
@@ -496,40 +556,56 @@
 						</div>
 
 						{#if showAdvanced}
-							{#if !direct}
-								<div class="flex gap-2 mt-2">
-									<div class="flex flex-col w-full">
-										<label
-											for="headers-input"
-											class={`mb-0.5 text-xs text-gray-500
-								`}>{$i18n.t('Headers')}</label
-										>
-
-										<div class="flex-1">
-											<Tooltip
-												content={$i18n.t(
-													'Enter additional headers in JSON format (e.g. {"X-Custom-Header": "value"}'
-												)}
-											>
-												<Textarea
-													className="w-full text-sm outline-hidden"
-													bind:value={headers}
-													placeholder={$i18n.t('Enter additional headers in JSON format')}
-													required={false}
-													minSize={30}
-												/>
-											</Tooltip>
-										</div>
+							{#if !ollama}
+								<div class="flex items-center justify-between gap-3 mt-2">
+									<div>
+										<label for="forward-cookies" class="text-xs text-base-500">
+											{$i18n.t('Forward cookies')}
+										</label>
+										<p class="text-xs text-base-500">
+											{$i18n.t('Forward cookies from your Open WebUI request to this server.')}
+										</p>
 									</div>
+									<Switch
+										id="forward-cookies"
+										ariaLabel={$i18n.t('Forward cookies')}
+										bind:state={forwardCookies}
+									/>
 								</div>
 							{/if}
 
-							{#if !ollama && !direct}
+							<div class="flex gap-2 mt-2">
+								<div class="flex flex-col w-full">
+									<label
+										for="headers-input"
+										class={`mb-0.5 text-xs text-base-500
+							`}>{$i18n.t('Headers')}</label
+									>
+
+									<div class="flex-1">
+										<Tooltip
+											content={$i18n.t(
+												'Enter additional headers in JSON format (e.g. {"X-Custom-Header": "value"}'
+											)}
+										>
+											<Textarea
+												className="w-full text-sm outline-hidden"
+												bind:value={headers}
+												placeholder={$i18n.t('Enter additional headers in JSON format')}
+												required={false}
+												minSize={30}
+											/>
+										</Tooltip>
+									</div>
+								</div>
+							</div>
+
+							{#if !ollama}
 								<div class="flex gap-2 mt-2">
 									<div class="flex flex-col w-full">
 										<label
 											for="allowed-passthrough-params-input"
-											class={`mb-0.5 text-xs text-gray-500
+											class={`mb-0.5 text-xs text-base-500
 								`}>{$i18n.t('Passthrough params')}</label
 										>
 
@@ -557,7 +633,7 @@
 								<div class="flex flex-col w-full">
 									<label
 										for="prefix-id-input"
-										class={`mb-0.5 text-xs text-gray-500
+										class={`mb-0.5 text-xs text-base-500
 								`}>{$i18n.t('Prefix ID')}</label
 									>
 
@@ -580,11 +656,11 @@
 								</div>
 							</div>
 
-							{#if !ollama && !direct}
+							{#if !ollama}
 								<div class="flex flex-row justify-between items-center w-full mt-2">
 									<label
 										for="provider-select"
-										class={`mb-0.5 text-xs text-gray-500
+										class={`mb-0.5 text-xs text-base-500
 								`}>{$i18n.t('Provider')}</label
 									>
 
@@ -592,12 +668,15 @@
 										<select
 											id="provider-select"
 											bind:value={provider}
-											class="text-xs text-gray-700 dark:text-gray-300 bg-transparent outline-hidden"
+											class="text-xs text-base-700 dark:text-base-300 bg-transparent pr-5 outline-hidden"
 										>
 											<option value="">{$i18n.t('Default')}</option>
 											<option value="azure">{$i18n.t('Azure OpenAI')}</option>
 											<option value="llama.cpp">{$i18n.t('llama.cpp')}</option>
+											<option value="lmstudio">{$i18n.t('LM Studio')}</option>
 											<option value="litellm">{$i18n.t('LiteLLM')}</option>
+											<option value="vllm">{$i18n.t('vLLM')}</option>
+											<option value="openrouter">{$i18n.t('OpenRouter')}</option>
 										</select>
 									</div>
 								</div>
@@ -608,7 +687,7 @@
 									<div class="flex flex-col w-full">
 										<label
 											for="api-version-input"
-											class={`mb-0.5 text-xs text-gray-500
+											class={`mb-0.5 text-xs text-base-500
 										`}>{$i18n.t('API Version')}</label
 										>
 
@@ -630,7 +709,7 @@
 							<div class="flex flex-col w-full mt-2">
 								<div class="mb-1 flex justify-between">
 									<div
-										class={`mb-0.5 text-xs text-gray-500
+										class={`mb-0.5 text-xs text-base-500
 								`}
 									>
 										{$i18n.t('Model IDs')}
@@ -662,7 +741,7 @@
 									</ul>
 								{:else}
 									<div
-										class={`text-gray-500 text-xs text-center py-2 px-10
+										class={`text-base-500 text-xs text-center py-2 px-10
 								`}
 									>
 										{#if ollama}
@@ -689,11 +768,22 @@
 							<div class="flex items-center">
 								<label class="sr-only" for="add-model-id-input">{$i18n.t('Add a model ID')}</label>
 								<input
-									class={`w-full text-sm ${inputClass} ${modelId ? '' : 'text-gray-500'}`}
+									class={`w-full text-sm ${inputClass} ${modelId ? '' : 'text-base-500'}`}
 									bind:value={modelId}
 									id="add-model-id-input"
 									placeholder={$i18n.t('Add a model ID')}
+									list={availableModelIds.length ? 'model-id-suggestions' : undefined}
+									on:keydown={(event) => {
+										if (event.key === 'Enter') event.preventDefault();
+									}}
 								/>
+								{#if availableModelIds.length}
+									<datalist id="model-id-suggestions">
+										{#each availableModelIds.filter((id) => !modelIds.includes(id)) as id}
+											<option value={id}></option>
+										{/each}
+									</datalist>
+								{/if}
 
 								<div>
 									<button
@@ -711,7 +801,7 @@
 							<div class="flex gap-2 mt-2">
 								<div class="flex flex-col w-full">
 									<div
-										class={`mb-0.5 text-xs text-gray-500
+										class={`mb-0.5 text-xs text-base-500
 								`}
 									>
 										{$i18n.t('Tags')}
@@ -738,11 +828,11 @@
 						{/if}
 					</div>
 
-					<div class="flex justify-between items-center pt-3 text-sm font-medium">
+					<div class="flex justify-between items-center pt-3 text-xs">
 						<div>
 							{#if edit}
 								<button
-									class="px-1 py-1.5 text-sm font-medium text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 hover:underline transition"
+									class="px-1 py-1.5 text-xs text-base-500 hover:text-base-700 dark:text-base-400 dark:hover:text-base-200 hover:underline transition"
 									type="button"
 									on:click={() => {
 										showDeleteConfirmDialog = true;
@@ -754,9 +844,7 @@
 						</div>
 
 						<button
-							class="px-3.5 py-1.5 text-sm font-medium bg-black hover:bg-gray-900 text-white dark:bg-white dark:text-black dark:hover:bg-gray-100 transition rounded-full flex items-center gap-2 whitespace-nowrap {loading
-								? ' cursor-not-allowed'
-								: ''}"
+							class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-base-900 px-2.5 text-xs font-normal text-base-0 transition hover:bg-base-1000 disabled:opacity-60 dark:bg-base-100 dark:text-base-900 dark:hover:bg-base-0 disabled:cursor-not-allowed"
 							type="submit"
 							disabled={loading}
 						>
@@ -764,7 +852,7 @@
 
 							{#if loading}
 								<span class="shrink-0">
-									<Spinner />
+									<Spinner className="size-3" />
 								</span>
 							{/if}
 						</button>
